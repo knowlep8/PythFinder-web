@@ -130,8 +130,11 @@ def _run_lines(moves: list) -> list:
             lines.append("    _action_{0}(core){1}".format(fired, comment))
 
         elif op == "settings":
-            lines.append("    drive.settings(straight_speed={0})".format(
-                _number(move["straight_speed"], 1)))
+            # one setting per move: whichever of the two changed
+            for key in ("straight_speed", "turn_rate"):
+                if key in move:
+                    lines.append("    drive.settings({0}={1})".format(
+                        key, _number(move[key], 1)))
 
         elif op == "arm":
             lines.extend(_arm_lines(move))

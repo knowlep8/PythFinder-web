@@ -99,6 +99,12 @@ export interface RunStep {
    * upgradeRun (store.ts) converts when an older run is opened.
    */
   speedLimit_cm_s?: number;
+  /**
+   * turn only: how fast this turn changes heading, in degrees per second;
+   * absent means the robot's own turn rate. Its own field rather than
+   * speedLimit_cm_s so the two units can never be mixed up.
+   */
+  turnRate_deg_s?: number;
 }
 
 export interface RobotNumbers {

@@ -159,7 +159,8 @@ def build_run(run: dict, pose_every_ms: int = DEFAULT_POSE_EVERY_MS) -> dict:
     # actually called, headless.py has finished loading and the cycle
     # resolves fine.
     from pythfinder.Export.driveModule import drive_module_text
-    from pythfinder.Export.driveProgram import _normal_straight_speed_mm_s
+    from pythfinder.Export.driveProgram import (_normal_straight_speed_mm_s,
+                                                 _normal_turn_rate_deg_s)
 
     diagnostics = []
 
@@ -216,6 +217,7 @@ def build_run(run: dict, pose_every_ms: int = DEFAULT_POSE_EVERY_MS) -> dict:
     # row do not restore and re-slow between them.
     planned_limit = None
     normal_speed_mm_s = _normal_straight_speed_mm_s(run.get("robot"))
+    normal_turn_rate = _normal_turn_rate_deg_s(run.get("robot"))
 
     # Step 3.4's desktop-tool view, one entry per described step: its own
     # .method(...) line, then one further-indented marker line per action.
@@ -281,6 +283,19 @@ def build_run(run: dict, pose_every_ms: int = DEFAULT_POSE_EVERY_MS) -> dict:
                 step = index,
                 suggestion = "pick a speed below {0} cm/s, or remove the limit"
                              .format(_round_speed(normal_speed_mm_s / 10))))
+
+        rate_deg_s, problem = turn_rate_of(step, index)
+
+        if problem is not None:
+            diagnostics.append(problem)
+
+        if rate_deg_s is not None and rate_deg_s >= normal_turn_rate:
+            diagnostics.append(Diagnostic.warning(
+                "this turn speed is no slower than the robot's normal turn "
+                "speed of {0} °/s".format(_round_speed(normal_turn_rate)),
+                step = index,
+                suggestion = "pick a speed below {0} °/s, or remove the limit"
+                             .format(_round_speed(normal_turn_rate))))
 
         if kind in DRIVING_STEPS and limit_cm_s != planned_limit:
             start = _at_within_step({"cm": 0}, step, into_wait, into_line)
@@ -504,8 +519,12 @@ def _add_step(builder: TrajectoryBuilder, step: dict, index: int, diagnostics: l
             builder.wait(arm_step_ms(step))
 
         elif kind == "turn":
+            # a bad rate is reported by build_run's own loop, with the other
+            # per-step limits; here it just turns at the robot's own rate
+            rate_deg_s, _ = turn_rate_of(step, index)
+
             builder.turnToDeg(float(step["deg"]), bool(step.get("reversed", False)),
-                              step.get("pivot"))
+                              step.get("pivot"), rate_deg_s)
 
         elif kind == "toPoint":
             builder.toPoint(Point(float(step["x"]), float(step["y"])),
@@ -688,8 +707,12 @@ def _chain_step_line(step: dict) -> str:
         pivot_arg = (", pivot = '{0}'".format(pivot)
                      if pivot not in (None, "center") else "")
 
-        return ".turnToDeg({0}{1}{2}".format(
-            step.get("deg", 0), pivot_arg, reversed_arg)
+        rate, problem = turn_rate_of(step, 0)
+        rate_arg = (", max_rate_deg_s = {0}".format(_round_speed(rate))
+                    if rate is not None and problem is None else "")
+
+        return ".turnToDeg({0}{1}{2}{3}".format(
+            step.get("deg", 0), pivot_arg, rate_arg, reversed_arg)
 
     if kind == "toPoint":
         return ".toPoint(Point({0}, {1}){2}".format(
@@ -806,6 +829,40 @@ def speed_limit_of(step: dict, index: int):
             suggestion = "pick a speed above 0 cm/s")
 
     return cm_s, None
+
+
+def turn_rate_of(step: dict, index: int):
+    """This turn's own speed in degrees per second, or None for the robot's
+    own -- the turn step's counterpart to speed_limit_of, and shared with
+    driveProgram.py the same way. Returns (deg_s, problem).
+
+    A separate field from speedLimit_cm_s on purpose: one is cm/s along a
+    straight, the other °/s of heading, and a single field meaning either
+    depending on the step would sooner or later be read in the wrong unit.
+    """
+    raw = step.get("turnRate_deg_s")
+
+    if raw is None:
+        return None, None
+
+    if step.get("type") != "turn":
+        return None, Diagnostic.error(
+            "a turn speed only makes sense on a Turn step",
+            step = index,
+            suggestion = "move it to a Turn step")
+
+    try:
+        deg_s = float(raw)
+    except (TypeError, ValueError):
+        return None, Diagnostic.error("a turn speed needs a speed", step = index)
+
+    if not math.isfinite(deg_s) or deg_s <= 0:
+        return None, Diagnostic.error(
+            "a turn speed has to be a positive speed",
+            step = index,
+            suggestion = "pick a speed above 0 °/s")
+
+    return deg_s, None
 
 
 def _round_speed(cm_s: float):

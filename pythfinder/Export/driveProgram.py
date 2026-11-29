@@ -42,7 +42,8 @@ from pythfinder.Components.BetterClasses.mathEx import (find_longest_path,
 from pythfinder.Trajectory.diagnostics import Diagnostic
 from pythfinder.Trajectory.Segments.Primitives.angularSegment import check_pivot
 from pythfinder.headless import (STEP_TYPES, _arm_command, pose_from_description,
-                                 robot_from_description, speed_limit_of)
+                                 robot_from_description, speed_limit_of,
+                                 turn_rate_of)
 
 
 # Below this many mm / ms / degrees, two numbers are the same number: nothing
@@ -66,6 +67,13 @@ PIVOT_TRACK_MISMATCH_MM = 1.0
 # number (web/src/profiles.ts, TEAM_ROBOT.driveBase.straight_speed), itself
 # not yet a measurement -- see that file's own comment.
 DEFAULT_STRAIGHT_SPEED_MM_S = 200.0
+
+# deg/s a turn runs at once nothing overrides it -- the same fallback rule as
+# DEFAULT_STRAIGHT_SPEED_MM_S, for the DriveBase's turn_rate. 150 is both the
+# placeholder team robot's own driveBase.turn_rate (web/src/profiles.ts) and
+# the planner's own angular limit (constraints.py), so a run without one is
+# previewed and driven at the same rate.
+DEFAULT_TURN_RATE_DEG_S = 150.0
 
 
 def compile_drive_program(run: dict) -> dict:
@@ -120,7 +128,8 @@ def compile_drive_program(run: dict) -> dict:
     """
     diagnostics = []
     normal_speed = _normal_straight_speed_mm_s(run.get("robot"))
-    moves = _Moves(normal_speed)
+    normal_turn_rate = _normal_turn_rate_deg_s(run.get("robot"))
+    moves = _Moves(normal_speed, normal_turn_rate)
 
     # only a pivot needs it, and only the first pivot checks it against the
     # DriveBase -- see _pivot_track_width
@@ -158,6 +167,12 @@ def compile_drive_program(run: dict) -> dict:
 
         leg_speed = normal_speed if limit_cm_s is None else limit_cm_s * 10
 
+        # the same, for a turn step's own rate -- a °/s limit, not cm/s
+        turn_rate_deg_s, problem = turn_rate_of(step, index)
+
+        if problem is not None:
+            diagnostics.append(problem.as_dict())
+
         try:
             if kind == "drive":
                 cm = float(step["cm"])
@@ -186,7 +201,7 @@ def compile_drive_program(run: dict) -> dict:
                 _process_turn_actions(moves, diagnostics, step, index)
 
                 if abs(by) > HEADING_EPSILON_DEG:
-                    moves.turn_to(target, by, pivot)
+                    moves.turn_to(target, by, pivot, turn_rate_deg_s)
 
                     # A pivot swings the middle of the axle around the held
                     # wheel, so unlike a spin it moves the robot -- and every
@@ -269,6 +284,7 @@ def compile_drive_program(run: dict) -> dict:
     # nothing else in the program would hand the robot's own speed back
     # after a run that ends on a limited step
     moves.speed(normal_speed)
+    moves.turn_rate(normal_turn_rate)
 
     ok = not any(problem["level"] == Diagnostic.ERROR for problem in diagnostics)
 
@@ -296,9 +312,15 @@ class _Moves:
     ever written where the speed actually changes -- see speed().
     """
 
-    def __init__(self, normal_speed_mm_s: float):
+    def __init__(self, normal_speed_mm_s: float,
+                 normal_turn_rate_deg_s: float = DEFAULT_TURN_RATE_DEG_S):
         self.list = []
         self._speed_mm_s = normal_speed_mm_s
+
+        # the DriveBase's turn_rate right now, and the robot's own -- the one
+        # every turn without a limit of its own goes back to (turn_rate())
+        self._turn_rate_deg_s = normal_turn_rate_deg_s
+        self._normal_turn_rate_deg_s = normal_turn_rate_deg_s
 
         # the most recently appended straight move, and the heading/sign it
         # travelled at, so the next one can tell whether it flows out of it.
@@ -324,8 +346,14 @@ class _Moves:
         self._open_heading = heading_deg
         self._open_sign = sign
 
-    def turn_to(self, deg: float, by: float, pivot: str = "center"):
-        """pivot is what the robot turns around -- "center" spins in place,
+    def turn_to(self, deg: float, by: float, pivot: str = "center",
+                rate_deg_s: float | None = None):
+        """rate_deg_s is a turn step's own speed, or None for the robot's.
+        It is set *every* turn, not just the limited ones: the hub keeps a
+        turn_rate until told otherwise, and toPoint/toPose turn as well, so
+        without this a limited turn would slow every turn after it.
+
+        pivot is what the robot turns around -- "center" spins in place,
         "left"/"right" holds that wheel still (angularSegment.py). It is only
         written into the move when it is not "center", so every run without
         a pivot compiles exactly as it did before pivots existed.
@@ -336,6 +364,9 @@ class _Moves:
         for find_longest_path instead. The two can name the same "deg" while
         meaning very different sweeps of the mat, which is exactly why both
         ride along rather than just the target (see the module docstring)."""
+        self.turn_rate(self._normal_turn_rate_deg_s if rate_deg_s is None
+                       else rate_deg_s)
+
         move = {"op": "turn_to", "deg": round(deg, 4), "by": round(by, 4)}
 
         if pivot != "center":
@@ -374,6 +405,16 @@ class _Moves:
                           "straight_speed": round(straight_speed_mm_s, 3)})
         self._speed_mm_s = straight_speed_mm_s
 
+    def turn_rate(self, deg_s: float):
+        """Turn at this many degrees per second from here on -- the turn
+        step's own limit, written the way speed() writes a straight's: only
+        where it changes. A settings() move does not stop the robot."""
+        if abs(deg_s - self._turn_rate_deg_s) < HEADING_EPSILON_DEG:
+            return
+
+        self.list.append({"op": "settings", "turn_rate": round(deg_s, 3)})
+        self._turn_rate_deg_s = deg_s
+
     def stop(self):
         """The robot has genuinely come to rest -- a turn, a wait, or an arm
         call -- so whatever straight comes next cannot flow out of the last
@@ -386,6 +427,20 @@ class _Moves:
 def _headings_match(a: float, b: float, eps: float = HEADING_EPSILON_DEG) -> bool:
     diff = abs(normalize_degres(a - b))
     return diff <= eps or diff >= 360 - eps
+
+
+def _normal_turn_rate_deg_s(description) -> float:
+    """See DEFAULT_TURN_RATE_DEG_S for which runs fall back to it."""
+    if isinstance(description, dict):
+        drive_base = description.get("driveBase")
+
+        if isinstance(drive_base, dict):
+            try:
+                return float(drive_base["turn_rate"])
+            except (KeyError, TypeError, ValueError):
+                pass
+
+    return DEFAULT_TURN_RATE_DEG_S
 
 
 def _normal_straight_speed_mm_s(description) -> float:

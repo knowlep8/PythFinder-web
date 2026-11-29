@@ -38,6 +38,11 @@ class AngularSegment(MotionSegment):
     twice as far from the centre of rotation, so at the same rate of turn it
     would go twice as fast as either wheel does in a spin. Halving keeps the
     wheel's own speed where a spin already has it.
+
+    max_rate_deg_s caps how fast the heading changes for this one turn, in
+    degrees per second -- a slower turn, not a different one. It only ever
+    lowers the robot's own limit (halved first, for a pivot), never raises
+    it, and leaves acceleration alone.
     """
 
     def __init__(self,
@@ -46,7 +51,8 @@ class AngularSegment(MotionSegment):
                  kinematics: Kinematics,
                  angle_deg: float,
                  reversed: bool = False,
-                 pivot: str = "center"):
+                 pivot: str = "center",
+                 max_rate_deg_s: float | None = None):
     
         self.last_state = last_state
         self.constraints = constraints
@@ -54,6 +60,7 @@ class AngularSegment(MotionSegment):
         self.target = angle_deg
         self.reversed = reversed
         self.pivot = check_pivot(pivot)
+        self.max_rate_deg_s = max_rate_deg_s
         self.built = False
 
         # early exit when empty segment
@@ -124,13 +131,19 @@ class AngularSegment(MotionSegment):
             if auto_build: self.generate()
 
     def __limits(self, constraints: Constraints) -> Constraints:
-        if self.pivot == "center":
-            return constraints
+        # see the class docstring for both
+        if self.pivot != "center":
+            constraints = Constraints(constraints.MAX_VEL / 2,
+                                      constraints.ACC / 2,
+                                      constraints.DEC / 2)
 
-        # see the class docstring
-        return Constraints(constraints.MAX_VEL / 2,
-                           constraints.ACC / 2,
-                           constraints.DEC / 2)
+        if self.max_rate_deg_s is not None:
+            constraints = Constraints(min(constraints.MAX_VEL,
+                                          math.radians(self.max_rate_deg_s)),
+                                      constraints.ACC,
+                                      constraints.DEC)
+
+        return constraints
 
     def __side(self) -> int:
         """+1 for the right wheel held, -1 for the left, 0 for a spin."""
@@ -193,5 +206,6 @@ class AngularSegment(MotionSegment):
                               self.kinematics,
                               self.target,
                               self.reversed,
-                              self.pivot)
+                              self.pivot,
+                              self.max_rate_deg_s)
         

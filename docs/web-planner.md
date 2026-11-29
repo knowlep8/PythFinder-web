@@ -2425,6 +2425,32 @@ partway through a turn.
   the axle track and holds that wheel still with the gyro on; and that the
   robot ends where the planner draws it.
 
+- [ ] **6.5 Slow a turn down.** A Turn row gets its own "speed limit" box in
+  °/s, stored as `turnRate_deg_s` — a separate field from 6.1's
+  `speedLimit_cm_s`, so the two units can never be read as each other.
+  Turn steps only: toPoint/toPose already carry a cm/s limit, and a second
+  number on one row would read as one more than it is.
+
+  **Written 2026-11-29.**
+  - Preview: `turnToDeg(..., max_rate_deg_s)` caps that one turn's angular
+    speed (acceleration untouched). It only ever lowers the limit — for a
+    pivot, below 6.4's already-halved one. Shared `turn_rate_of` refuses a
+    rate that is not a positive number, or on a step that is not a turn;
+    one no slower than the robot's own is a warning, as 6.1 does.
+  - Hub file: `drive.settings(turn_rate=…)` before a limited turn. Every
+    turn — toPoint/toPose's included — sets the rate it wants, written only
+    on a change, because the hub keeps a turn_rate until told otherwise;
+    the run ends by handing the robot's own back. The robot's own is the
+    profile's `driveBase.turn_rate`, else 150 (`DEFAULT_TURN_RATE_DEG_S`).
+  - Pivots on the hub: per Pybricks' `drivebase.c`, `arc()` drives at the
+    default speeds and takes whichever of the distance (at `straight_speed`)
+    and the heading (at `turn_rate`) would finish later, stretching the
+    other to match — so lowering `turn_rate` slows a pivot too, and
+    `robot.py` needed no change. One mismatch it shows up: an unlimited
+    pivot on the hub runs at about min(150, 200 mm/s ÷ 80 mm) ≈ 143 °/s,
+    while the preview plans 6.4's halved 75 °/s — the preview's timing of
+    an unlimited pivot is about twice as long as the robot's.
+
 ---
 
 ## Run file format
@@ -2460,7 +2486,8 @@ the one bump both steps share. Step 6.1's whole-step speed limit is version 3.
   `toPose` (x, y, head). `turn`, `toPoint` and `toPose` take `reversed`. There
   is no heading-mode field — step 1.1 established those collapse on a tank
   drive. `turn` also takes an optional `pivot`, `"left"` or `"right"` (6.4);
-  absent means a spin about the middle of the axle, as before.
+  absent means a spin about the middle of the axle, as before. It also takes
+  `turnRate_deg_s` (6.5); absent means the robot's own turn rate.
 - An action says **when** with `at`: `{"cm": 35}` into the step, and negative
   values count back from the end of the step. `{"ms": ...}` is gone as of
   step 5.2 — a DriveBase split has no "so many ms in" to give it. `build_run`

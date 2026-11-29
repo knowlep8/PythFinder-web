@@ -152,16 +152,22 @@ class TrajectoryBuilder():
 
         return self
 
-    def turnToDeg(self, deg: float, reversed: bool = False, pivot: str = "center"):
+    def turnToDeg(self, deg: float, reversed: bool = False, pivot: str = "center",
+                  max_rate_deg_s: float | None = None):
         """Turn to face `deg`. `pivot` is what the robot turns around:
         "center" spins in place, "left" or "right" holds that wheel still and
-        swings the robot around it (see AngularSegment)."""
+        swings the robot around it. `max_rate_deg_s` slows this one turn to
+        at most that many degrees per second (see AngularSegment)."""
+        if max_rate_deg_s is not None and not max_rate_deg_s > 0:
+            raise ValueError("a turn's speed has to be above 0 degrees per second")
+
         self.segments.append(AngularSegment(last_state = None,
                                             constraints = self.CONSTRAINTS.angular,
                                             kinematics = self.kinematics,
                                             angle_deg = deg,
                                             reversed = reversed,
-                                            pivot = pivot))
+                                            pivot = pivot,
+                                            max_rate_deg_s = max_rate_deg_s))
         self.relative_markers.append(None)
 
         return self

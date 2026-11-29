@@ -556,9 +556,28 @@ export class RunEditor {
     }
 
     // A limit only touches linear speed, so it is offered on fewer steps
-    // than a parallel action -- see canCarrySpeedLimit.
+    // than a parallel action -- see canCarrySpeedLimit. A turn gets its own
+    // limit instead, in °/s.
     if (canCarrySpeedLimit(step.type)) {
-      row.append(this.renderSpeedLimit(index));
+      row.append(
+        this.renderSpeedLimit(index, {
+          key: "speedLimit_cm_s",
+          unit: "cm/s",
+          step: 5,
+          title:
+            "drive this step's straight part at this speed -- empty for the " +
+            "robot's normal speed. Turning is not slowed.",
+        }),
+      );
+    } else if (step.type === "turn") {
+      row.append(
+        this.renderSpeedLimit(index, {
+          key: "turnRate_deg_s",
+          unit: "°/s",
+          step: 10,
+          title: "turn at this many degrees a second -- empty for the robot's normal turn speed",
+        }),
+      );
     }
 
     return row;
@@ -569,25 +588,31 @@ export class RunEditor {
    * nothing. Empty means the robot's own speed, which is why this is not
    * this.number(): that reads an emptied box as 0.
    */
-  private renderSpeedLimit(index: number): HTMLElement {
-    const limit = this.steps[index].speedLimit_cm_s;
+  private renderSpeedLimit(
+    index: number,
+    spec: {
+      key: "speedLimit_cm_s" | "turnRate_deg_s";
+      unit: string;
+      step: number;
+      title: string;
+    },
+  ): HTMLElement {
+    const limit = this.steps[index][spec.key];
 
     const box = document.createElement("input");
     box.type = "number";
     box.min = "1";
-    box.step = "5";
+    box.step = String(spec.step);
     box.placeholder = "normal";
     box.value = limit === undefined ? "" : String(limit);
-    box.title =
-      "drive this step's straight part at this speed -- empty for the robot's " +
-      "normal speed. Turning is not slowed.";
+    box.title = spec.title;
 
     // typing changes the run but must not redraw this list
     box.addEventListener("input", () => {
       const step = this.steps[index];
 
       if (box.value.trim() === "") {
-        delete step.speedLimit_cm_s;
+        delete step[spec.key];
       } else {
         const typed = Number(box.value);
 
@@ -595,14 +620,14 @@ export class RunEditor {
           return;
         }
 
-        step.speedLimit_cm_s = typed;
+        step[spec.key] = typed;
       }
 
       this.changed();
     });
 
     const wrapper = document.createElement("label");
-    wrapper.append(document.createTextNode("↳ speed limit"), box, document.createTextNode("cm/s"));
+    wrapper.append(document.createTextNode("↳ speed limit"), box, document.createTextNode(spec.unit));
 
     const line = document.createElement("div");
     line.className = "action speedlimit";
