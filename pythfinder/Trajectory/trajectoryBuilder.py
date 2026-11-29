@@ -152,12 +152,16 @@ class TrajectoryBuilder():
 
         return self
 
-    def turnToDeg(self, deg: float, reversed: bool = False):
+    def turnToDeg(self, deg: float, reversed: bool = False, pivot: str = "center"):
+        """Turn to face `deg`. `pivot` is what the robot turns around:
+        "center" spins in place, "left" or "right" holds that wheel still and
+        swings the robot around it (see AngularSegment)."""
         self.segments.append(AngularSegment(last_state = None,
                                             constraints = self.CONSTRAINTS.angular,
                                             kinematics = self.kinematics,
                                             angle_deg = deg,
-                                            reversed = reversed))
+                                            reversed = reversed,
+                                            pivot = pivot))
         self.relative_markers.append(None)
 
         return self

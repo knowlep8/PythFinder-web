@@ -40,8 +40,9 @@ from pythfinder.Components.BetterClasses.mathEx import (find_longest_path,
                                                          find_shortest_path,
                                                          normalize_degres)
 from pythfinder.Trajectory.diagnostics import Diagnostic
+from pythfinder.Trajectory.Segments.Primitives.angularSegment import check_pivot
 from pythfinder.headless import (STEP_TYPES, _arm_command, pose_from_description,
-                                 speed_limit_of)
+                                 robot_from_description, speed_limit_of)
 
 
 # Below this many mm / ms / degrees, two numbers are the same number: nothing
@@ -50,6 +51,12 @@ MM_EPSILON = 1e-6
 CM_EPSILON = 1e-6
 MS_EPSILON = 1e-6
 HEADING_EPSILON_DEG = 1e-6
+
+# How far apart, in mm, the planner's track width and the DriveBase's axle
+# track can be before a pivot is worth a warning: the hub swings the robot
+# around a circle of half the axle track, the planner around half the track
+# width, and where they differ the robot ends up somewhere the plan did not.
+PIVOT_TRACK_MISMATCH_MM = 1.0
 
 # mm/s a run drives at once nothing overrides it. Read from the robot's own
 # DriveBase numbers when it has them (step 5.3's nested "driveBase" shape);
@@ -115,6 +122,10 @@ def compile_drive_program(run: dict) -> dict:
     normal_speed = _normal_straight_speed_mm_s(run.get("robot"))
     moves = _Moves(normal_speed)
 
+    # only a pivot needs it, and only the first pivot checks it against the
+    # DriveBase -- see _pivot_track_width
+    track_width_cm = None
+
     start = pose_from_description(run.get("start"))
     x, y, head = start.x, start.y, normalize_degres(start.head)
 
@@ -166,6 +177,7 @@ def compile_drive_program(run: dict) -> dict:
                 # so it has to ride along as "by", not be thrown away here.
                 raw_target = float(step["deg"])
                 reversed_ = bool(step.get("reversed", False))
+                pivot = check_pivot(step.get("pivot"))
 
                 by = (find_longest_path(raw_target, head) if reversed_ else
                      find_shortest_path(raw_target, head))
@@ -174,7 +186,18 @@ def compile_drive_program(run: dict) -> dict:
                 _process_turn_actions(moves, diagnostics, step, index)
 
                 if abs(by) > HEADING_EPSILON_DEG:
-                    moves.turn_to(target, by)
+                    moves.turn_to(target, by, pivot)
+
+                    # A pivot swings the middle of the axle around the held
+                    # wheel, so unlike a spin it moves the robot -- and every
+                    # later toPoint/toPose aims from where it ends up.
+                    if pivot != "center":
+                        if track_width_cm is None:
+                            track_width_cm = _pivot_track_width(
+                                run.get("robot"), diagnostics, index)
+
+                        x, y = _pivot_end(x, y, head, target, pivot,
+                                          track_width_cm)
 
                 head = target
 
@@ -301,15 +324,24 @@ class _Moves:
         self._open_heading = heading_deg
         self._open_sign = sign
 
-    def turn_to(self, deg: float, by: float):
-        """deg is the absolute heading to turn to; by is the signed amount
+    def turn_to(self, deg: float, by: float, pivot: str = "center"):
+        """pivot is what the robot turns around -- "center" spins in place,
+        "left"/"right" holds that wheel still (angularSegment.py). It is only
+        written into the move when it is not "center", so every run without
+        a pivot compiles exactly as it did before pivots existed.
+
+        deg is the absolute heading to turn to; by is the signed amount
         the library itself plans to turn -- shortest path normally, the long
         way round when a `turn` step's own `reversed` asks angularSegment.py
         for find_longest_path instead. The two can name the same "deg" while
         meaning very different sweeps of the mat, which is exactly why both
         ride along rather than just the target (see the module docstring)."""
-        self.list.append({"op": "turn_to", "deg": round(deg, 4),
-                          "by": round(by, 4)})
+        move = {"op": "turn_to", "deg": round(deg, 4), "by": round(by, 4)}
+
+        if pivot != "center":
+            move["pivot"] = pivot
+
+        self.list.append(move)
         self.stop()
 
     def wait(self, ms: float):
@@ -368,6 +400,55 @@ def _normal_straight_speed_mm_s(description) -> float:
                 pass
 
     return DEFAULT_STRAIGHT_SPEED_MM_S
+
+
+def _pivot_track_width(description, diagnostics: list, index: int) -> float:
+    """The planner's track width, in cm, for working out where a pivot ends.
+
+    The hub swings the robot around half the DriveBase's own axle track
+    instead, so where the run's robot carries both and they disagree, the
+    robot will not end up where the plan says -- worth a warning, once.
+    """
+    track_width_cm = robot_from_description(description).kinematics.track_width
+
+    drive_base = (description.get("driveBase")
+                  if isinstance(description, dict) else None)
+
+    try:
+        axle_track_mm = float(drive_base["axle_track_mm"])
+    except (KeyError, TypeError, ValueError):
+        return track_width_cm
+
+    if abs(axle_track_mm - track_width_cm * 10) > PIVOT_TRACK_MISMATCH_MM:
+        diagnostics.append(Diagnostic.warning(
+            "the robot's track width ({0} cm) and its DriveBase axle track "
+            "({1} mm) disagree, so a pivot will not end where it is drawn"
+                .format(_plain(track_width_cm), _plain(axle_track_mm)),
+            step = index,
+            suggestion = "measure the distance between the wheels and use it "
+                         "for both").as_dict())
+
+    return track_width_cm
+
+
+def _plain(value: float):
+    value = round(value, 2)
+    return int(value) if value == int(value) else value
+
+
+def _pivot_end(x: float, y: float, head: float, target: float, pivot: str,
+               track_width_cm: float):
+    """Where the middle of the axle ends up after pivoting from `head` to
+    `target` around the held wheel -- AngularSegment's own formula
+    (angularSegment.py, motion_from_profile_state). It depends only on the
+    two headings, not on which way round or how many times the robot went."""
+    side = 1 if pivot == "right" else -1
+    r = track_width_cm / 2
+
+    h0, h = math.radians(head), math.radians(target)
+
+    return (x + side * r * (-math.sin(h0) + math.sin(h)),
+            y + side * r * (math.cos(h0) - math.cos(h)))
 
 
 def _tangent_face(x: float, y: float, target_x: float, target_y: float,

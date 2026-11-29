@@ -77,6 +77,13 @@ export interface RunStep {
   y?: number;
   head?: number;
   reversed?: boolean;
+  /**
+   * turn only: what the robot turns around. Absent means the middle of the
+   * axle -- a spin in place, as every turn was before pivots. "left" or
+   * "right" holds that wheel still and swings the robot around it, which
+   * moves the robot as well as turning it (angularSegment.py).
+   */
+  pivot?: "left" | "right";
 
   /** armStep only: which motor, and how it is told to move */
   motor?: MotorCommand["motor"];

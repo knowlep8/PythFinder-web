@@ -97,6 +97,21 @@ def turn_reversed(sim):
     return _start(sim).turnToDeg(90, reversed = True).build()
 
 
+# a pivot holds one wheel still, so the robot moves as well as turning: these
+# three cover forwards (right wheel, clockwise), backwards (left wheel,
+# clockwise), and the long way round
+def pivot_right(sim):
+    return _start(sim).turnToDeg(90, pivot = "right").build()
+
+
+def pivot_left(sim):
+    return _start(sim).turnToDeg(90, pivot = "left").build()
+
+
+def pivot_reversed(sim):
+    return _start(sim).turnToDeg(90, reversed = True, pivot = "right").build()
+
+
 # --- driving to a place -----------------------------------------------------
 #
 # The heading variants all collapse into one another on this robot, and their
@@ -219,6 +234,9 @@ GOLDEN_RUNS = {
     "turn_ccw": (turn_ccw, STEPS),
     "turn_cw": (turn_cw, STEPS),
     "turn_reversed": (turn_reversed, STEPS),
+    "pivot_right": (pivot_right, STEPS),
+    "pivot_left": (pivot_left, STEPS),
+    "pivot_reversed": (pivot_reversed, STEPS),
 
     "to_point": (to_point, STEPS),
     "to_point_tangent_head": (to_point_tangent_head, STEPS),

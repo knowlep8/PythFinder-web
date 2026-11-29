@@ -2389,6 +2389,42 @@ partway through a turn.
   Lyla's run within 200ms still drew the edit. A local run with an error
   logged the error against its step and produced no file.
 
+- [ ] **6.4 Turn on one wheel.** "Turn to" gets a picker: on center (the
+  spin every turn already was), on left wheel, on right wheel. A pivot holds
+  that wheel still, so the robot swings around it and *moves* as well as
+  turning: the middle of the axle follows a circle of radius track width / 2
+  around the held wheel. Which wheel and which way the turn goes together
+  decide forwards or backwards — right wheel held turning clockwise rolls
+  forwards, anticlockwise backs up, and the mirror for the left wheel.
+
+  **Written 2026-11-29.**
+  - `AngularSegment` takes `pivot` (`turnToDeg(deg, reversed, pivot)`), moves
+    the pose along that arc, and gives it the matching field velocity, so
+    `TankKinematics.inverse` reads exactly 0 for the held wheel and the
+    recorded export needed no change. A pivot runs at half the angular
+    limits: the moving wheel is twice as far from the centre of rotation,
+    and halving keeps its speed where a spin's wheels already are.
+  - The run format stores `pivot` only when it is not center, so no existing
+    run or golden changed. New goldens: `pivot_right`, `pivot_left`,
+    `pivot_reversed`.
+  - `driveProgram.py` moves its tracked `x, y` after a pivot (it otherwise
+    only tracked heading on a turn), so a later toPoint/toPose aims from the
+    right place — checked against `build_run`'s end pose. The move carries
+    `"pivot"`; the file says `core.turn_to(deg, by, pivot="left")`.
+  - A pivot warns, once per run, when the profile's track width and its
+    DriveBase axle track differ by more than 1mm: the planner swings around
+    one, the hub around the other. The built-in profile's 16 cm / 165.8 mm
+    will trip it until the base is measured.
+  - Hub side (quick-start `robot.py`): `turn_to` takes `pivot` and, off
+    center, calls `arc(±axle_track/2, ±turn)` — `curve()` on firmware before
+    3.6. Per the Pybricks docs a positive radius is a circle to the right
+    and a positive angle is *forwards along it*, not a heading change, so a
+    left pivot negates both. Checked with a stubbed DriveBase only.
+
+  **Open until the hub says:** that `arc()` accepts a radius of exactly half
+  the axle track and holds that wheel still with the gyro on; and that the
+  robot ends where the planner draws it.
+
 ---
 
 ## Run file format
@@ -2423,7 +2459,8 @@ the one bump both steps share. Step 6.1's whole-step speed limit is version 3.
 - Step types: `drive` (cm), `wait` (ms), `turn` (deg), `toPoint` (x, y) and
   `toPose` (x, y, head). `turn`, `toPoint` and `toPose` take `reversed`. There
   is no heading-mode field — step 1.1 established those collapse on a tank
-  drive.
+  drive. `turn` also takes an optional `pivot`, `"left"` or `"right"` (6.4);
+  absent means a spin about the middle of the axle, as before.
 - An action says **when** with `at`: `{"cm": 35}` into the step, and negative
   values count back from the end of the step. `{"ms": ...}` is gone as of
   step 5.2 — a DriveBase split has no "so many ms in" to give it. `build_run`

@@ -43,9 +43,19 @@ interface FieldSpec {
 
 /** A picker: which motor, or which way to move it. */
 interface ChoiceSpec {
-  key: "motor" | "call";
+  key: "motor" | "call" | "pivot";
   options: Array<[string, string]>;
 }
+
+/**
+ * What a turn spins around. "center" is first so a turn without a pivot shows
+ * it; it is never stored -- see the picker in renderStep.
+ */
+const PIVOTS: Array<[string, string]> = [
+  ["center", "on center"],
+  ["left", "on left wheel"],
+  ["right", "on right wheel"],
+];
 
 /** Attachment motors, as named on the hub. */
 const MOTORS: Array<[string, string]> = [
@@ -118,6 +128,7 @@ const SHAPES: Record<
   },
   turn: {
     title: "Turn to",
+    choices: [{ key: "pivot", options: PIVOTS }],
     fields: [{ key: "deg", label: "°" }],
     reversible: true,
   },
@@ -457,6 +468,14 @@ export class RunEditor {
           // being written into the call.
           if (choice.key === "motor") {
             this.steps[index].motor = picked as RunStep["motor"];
+          } else if (choice.key === "pivot") {
+            // center is the absence of a pivot, so a turn put back on center
+            // saves exactly as one that never had a pivot at all
+            if (picked === "center") {
+              delete this.steps[index].pivot;
+            } else {
+              this.steps[index].pivot = picked as RunStep["pivot"];
+            }
           } else {
             this.steps[index].call = picked as RunStep["call"];
           }

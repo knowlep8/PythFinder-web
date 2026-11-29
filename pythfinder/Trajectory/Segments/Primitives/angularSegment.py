@@ -5,19 +5,55 @@ from pythfinder.Trajectory.Segments.Primitives.generic import *
 from pythfinder.Trajectory.Control.feedforward import *
 from pythfinder.Trajectory.Segments.Primitives.generic import MotionState
 
+# What a turn can spin around: the middle of the axle (both wheels drive,
+# opposite ways), or one wheel that stays still while the other drives
+PIVOTS = ("center", "left", "right")
+
+
+def check_pivot(pivot) -> str:
+    """None means the middle, as every turn did before pivots existed."""
+    if pivot is None:
+        return "center"
+
+    if pivot not in PIVOTS:
+        raise ValueError("a turn pivots on one of {0}, not '{1}'".format(
+            ", ".join(PIVOTS), pivot))
+
+    return pivot
+
+
 class AngularSegment(MotionSegment):
+    """Turn to face an absolute heading.
+
+    pivot = "center" spins in place: the pose stays put and only the heading
+    changes. pivot = "left" or "right" holds that wheel still and drives the
+    other one, so the robot turns around the still wheel instead -- the pose
+    point (the middle of the axle) swings along an arc of radius
+    track_width / 2. Which wheel is held and which way the robot turns
+    together decide whether it rolls forwards or backwards through the arc:
+    right wheel held turning clockwise goes forwards, anticlockwise
+    backwards, and the mirror for the left wheel.
+
+    A pivot runs at half the angular limits of a spin: the moving wheel is
+    twice as far from the centre of rotation, so at the same rate of turn it
+    would go twice as fast as either wheel does in a spin. Halving keeps the
+    wheel's own speed where a spin already has it.
+    """
+
     def __init__(self,
                  last_state: MotionState,
                  constraints: Constraints,
                  kinematics: Kinematics,
                  angle_deg: float,
-                 reversed: bool = False):
+                 reversed: bool = False,
+                 pivot: str = "center"):
     
         self.last_state = last_state
         self.constraints = constraints
         self.kinematics = kinematics
         self.target = angle_deg
         self.reversed = reversed
+        self.pivot = check_pivot(pivot)
         self.built = False
 
         # early exit when empty segment
@@ -38,7 +74,7 @@ class AngularSegment(MotionSegment):
         self.profiles: List[MotionProfile] = []
         
         
-        self.profiles.append(MotionProfile(self.diff, constraints, 
+        self.profiles.append(MotionProfile(self.diff, self.__limits(constraints),
                                     start_velocity = self.last_state.velocities.ANG_VEL,
                                     end_velocity = 0,
                                     start_time_ms = self.start_time,
@@ -62,7 +98,7 @@ class AngularSegment(MotionSegment):
         distance = self.profile_states[-1].dis - new_start_distance + previous
 
 
-        self.profiles.append(MotionProfile(distance, constraints2d.angular,
+        self.profiles.append(MotionProfile(distance, self.__limits(constraints2d.angular),
                                            new_start_velocity,
                                            0,
                                            new_start_time,
@@ -87,15 +123,53 @@ class AngularSegment(MotionSegment):
             self.built = False
             if auto_build: self.generate()
 
+    def __limits(self, constraints: Constraints) -> Constraints:
+        if self.pivot == "center":
+            return constraints
+
+        # see the class docstring
+        return Constraints(constraints.MAX_VEL / 2,
+                           constraints.ACC / 2,
+                           constraints.DEC / 2)
+
+    def __side(self) -> int:
+        """+1 for the right wheel held, -1 for the left, 0 for a spin."""
+        return {"center": 0, "right": 1, "left": -1}[self.pivot]
+
     def motion_from_profile_state(self, t: int, profile_state: ProfileState) -> MotionState:
         ang, ang_vel, ang_acc = profile_state.tuple()
         ang, ang_vel = ang * self.sign, ang_vel * self.sign
 
         self.profile_states.append(profile_state)
         self.current_pose = self.last_state.pose + Pose(0, 0, math.degrees(ang))
-                
-        # no linear velocity on pure angular motion
+
+        # A positive angular velocity speeds the left wheel up and the right
+        # one down (TankKinematics.inverse), and adds to the heading -- so a
+        # heading increasing is the robot turning to its own right, and the
+        # robot's right-hand side points at heading + 90:
+        #     forward(h) = (cos h, sin h)     right(h) = (-sin h, cos h)
+        #
+        # With wheel `side` held still (+1 right, -1 left), that wheel sits
+        # at  C = P0 + side * r * right(h0)  for the whole turn, and the pose
+        # point is always  P(h) = C - side * r * right(h).  Its velocity,
+        # differentiated through h, is  side * r * omega * forward(h)  --
+        # so the robot-centric forward speed is side * r * omega, and
+        # TankKinematics.inverse gives the held wheel exactly zero.
+        side = self.__side()
         VEL = Point()
+
+        if side != 0:
+            r = self.kinematics.track_width / 2
+            h0 = self.last_state.pose.rad()
+            h = self.current_pose.rad()
+
+            # P(h) - P0 = side * r * (right(h0) - right(h))
+            self.current_pose.x += side * r * (-math.sin(h0) + math.sin(h))
+            self.current_pose.y += side * r * (math.cos(h0) - math.cos(h))
+
+            VEL = Point(side * r * ang_vel * math.cos(h),
+                        side * r * ang_vel * math.sin(h))
+
         ANG_VEL = ang_vel
                 
         return MotionState(time = t,
@@ -118,5 +192,6 @@ class AngularSegment(MotionSegment):
                               constraints2d.angular if constraints2d is not None else self.constraints,
                               self.kinematics,
                               self.target,
-                              self.reversed)
+                              self.reversed,
+                              self.pivot)
         

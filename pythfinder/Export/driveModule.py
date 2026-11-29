@@ -16,6 +16,8 @@ is the hub side's job, step 5.6:
     core.configure(...)       -> the DriveBase, set up with this run's robot
     core.set_heading(deg)     -> where the gyro should say the robot faces now
     core.turn_to(deg, by)     -> turn to face `deg`, the way `by` planned it
+    core.turn_to(deg, by, pivot="left"|"right")
+                              -> the same, holding that wheel still
     core.stopTaskMotors()     -> as the recorded format's follow() always did
 
 Everything geometric was already worked out on the PC by driveProgram.py
@@ -112,8 +114,11 @@ def _run_lines(moves: list) -> list:
             lines.append("    drive.straight({0}{1})".format(_number(move["mm"], 1), then))
 
         elif op == "turn_to":
-            lines.append("    core.turn_to({0}, {1})".format(
-                _number(move["deg"]), _number(move["by"])))
+            pivot = move.get("pivot")
+            pivot_arg = ', pivot="{0}"'.format(pivot) if pivot else ""
+
+            lines.append("    core.turn_to({0}, {1}{2})".format(
+                _number(move["deg"]), _number(move["by"]), pivot_arg))
 
         elif op == "wait":
             lines.append("    wait({0})".format(int(move["ms"])))

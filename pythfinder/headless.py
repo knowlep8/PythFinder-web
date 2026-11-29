@@ -504,7 +504,8 @@ def _add_step(builder: TrajectoryBuilder, step: dict, index: int, diagnostics: l
             builder.wait(arm_step_ms(step))
 
         elif kind == "turn":
-            builder.turnToDeg(float(step["deg"]), bool(step.get("reversed", False)))
+            builder.turnToDeg(float(step["deg"]), bool(step.get("reversed", False)),
+                              step.get("pivot"))
 
         elif kind == "toPoint":
             builder.toPoint(Point(float(step["x"]), float(step["y"])),
@@ -683,7 +684,12 @@ def _chain_step_line(step: dict) -> str:
     reversed_arg = ", reversed = True)" if step.get("reversed") else ")"
 
     if kind == "turn":
-        return ".turnToDeg({0}{1}".format(step.get("deg", 0), reversed_arg)
+        pivot = step.get("pivot")
+        pivot_arg = (", pivot = '{0}'".format(pivot)
+                     if pivot not in (None, "center") else "")
+
+        return ".turnToDeg({0}{1}{2}".format(
+            step.get("deg", 0), pivot_arg, reversed_arg)
 
     if kind == "toPoint":
         return ".toPoint(Point({0}, {1}){2}".format(
