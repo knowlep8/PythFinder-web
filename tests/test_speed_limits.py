@@ -225,14 +225,57 @@ def test_a_wait_step_cannot_carry_a_speed_limit():
     assert not build([{"type": "wait", "ms": 500, "speedLimit_cm_s": 10}])["ok"]
 
 
-def test_a_limit_no_slower_than_normal_is_a_warning():
-    """The default team robot drives at 200 mm/s -- 4.5's own default limit
-    of 20 cm/s was exactly that, so an untouched limit visibly did nothing."""
-    result = build([drive(80, cm_s=20)])
+# --- faster than normal ------------------------------------------------------
 
-    assert result["ok"], result["diagnostics"]
-    assert any("no slower than the robot's normal speed of 20 cm/s" in d["message"]
-               for d in result["diagnostics"] if d["level"] == "warning")
+def warnings(result):
+    return [d["message"] for d in result["diagnostics"] if d["level"] == "warning"]
+
+
+def test_a_faster_speed_speeds_the_run_up_without_a_warning():
+    plain, fast = build([drive(150)]), build([drive(150, cm_s=50)])
+
+    assert fast["ok"], fast["diagnostics"]
+    assert fast["total_ms"] < plain["total_ms"]
+    assert warnings(fast) == warnings(plain)
+    for key in ("x", "y", "head"):
+        assert fast["poses"][-1][key] == plain["poses"][-1][key]
+
+
+def test_a_faster_speed_reaches_the_hub_file_and_is_handed_back():
+    assert moves_of([drive(80, cm_s=50), drive(20)]) == [
+        ("settings", 500.0), ("straight", 800.0),
+        ("settings", 200.0), ("straight", 200.0)]
+
+
+def test_a_speed_just_above_normal_is_never_previewed_slower_than_normal():
+    """The hub's normal is 20 cm/s and the planner's 27.7, so 25 is faster
+    on the robot and must not be drawn as slower."""
+    assert build([drive(150, cm_s=25)])["total_ms"] == build([drive(150)])["total_ms"]
+
+
+def test_a_speed_above_the_robots_top_speed_is_held_to_it():
+    top, over = build([drive(300, cm_s=64.3)]), build([drive(300, cm_s=500)])
+
+    assert over["ok"], over["diagnostics"]
+    assert over["total_ms"] == top["total_ms"]
+    assert any("top speed of 64.3 cm/s" in message for message in warnings(over))
+    assert moves_of([drive(300, cm_s=500)])[0] == ("settings", 643.0)
+
+
+def test_faster_works_on_merged_drives_and_go_to_steps():
+    for plain, fast in (
+            ([drive(80), drive(150)], [drive(80), drive(150, cm_s=50)]),
+            ([drive(150), drive(80)], [drive(150, cm_s=50), drive(80)]),
+            ([{"type": "toPoint", "x": 0, "y": 150}],
+             [{"type": "toPoint", "x": 0, "y": 150, "speedLimit_cm_s": 50}]),
+            ([{"type": "toPose", "x": 0, "y": 150, "head": 0}],
+             [{"type": "toPose", "x": 0, "y": 150, "head": 0, "speedLimit_cm_s": 50}])):
+        a, b = build(plain), build(fast)
+
+        assert b["ok"], b["diagnostics"]
+        assert b["total_ms"] < a["total_ms"]
+        for key in ("x", "y"):
+            assert abs(a["poses"][-1][key] - b["poses"][-1][key]) < 0.5
 
 
 def test_an_old_from_to_limit_is_refused_not_guessed_at():

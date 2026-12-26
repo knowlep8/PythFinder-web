@@ -119,8 +119,8 @@ export interface RobotNumbers {
 /**
  * Pybricks' own numbers for a `DriveBase` -- step 5.3. Units as Pybricks
  * takes them (mm, not cm), so they can go into the generated file unconverted
- * once 5.5/5.6 exist. `build_run` does not read these at all today: a run is
- * still planned from `planning` below, the way it always has been.
+ * once 5.5/5.6 exist. `build_run` plans at the speeds and accelerations here
+ * as well (step 6.7), so the preview's timing follows the robot's.
  */
 export interface DriveBaseNumbers {
   wheel_diameter_mm: number;

@@ -37,12 +37,14 @@ class AngularSegment(MotionSegment):
     A pivot runs at half the angular limits of a spin: the moving wheel is
     twice as far from the centre of rotation, so at the same rate of turn it
     would go twice as fast as either wheel does in a spin. Halving keeps the
-    wheel's own speed where a spin already has it.
+    wheel's own speed where a spin already has it. pivot_constraints, when
+    given, are used instead: a DriveBase has pivot limits of its own.
 
-    max_rate_deg_s caps how fast the heading changes for this one turn, in
-    degrees per second -- a slower turn, not a different one. It only ever
-    lowers the robot's own limit (halved first, for a pivot), never raises
-    it, and leaves acceleration alone.
+    max_rate_deg_s is how fast the heading may change for this one turn, in
+    degrees per second -- a slower or faster turn, not a different one. Up to
+    the robot's own limit it only ever lowers it (halved first, for a pivot);
+    above that limit it replaces it. Acceleration is left alone, so a short
+    turn may never reach a raised limit.
     """
 
     def __init__(self,
@@ -52,7 +54,8 @@ class AngularSegment(MotionSegment):
                  angle_deg: float,
                  reversed: bool = False,
                  pivot: str = "center",
-                 max_rate_deg_s: float | None = None):
+                 max_rate_deg_s: float | None = None,
+                 pivot_constraints: Constraints | None = None):
     
         self.last_state = last_state
         self.constraints = constraints
@@ -61,6 +64,7 @@ class AngularSegment(MotionSegment):
         self.reversed = reversed
         self.pivot = check_pivot(pivot)
         self.max_rate_deg_s = max_rate_deg_s
+        self.pivot_constraints = pivot_constraints
         self.built = False
 
         # early exit when empty segment
@@ -81,7 +85,7 @@ class AngularSegment(MotionSegment):
         self.profiles: List[MotionProfile] = []
         
         
-        self.profiles.append(MotionProfile(self.diff, self.__limits(constraints),
+        self.profiles.append(MotionProfile(self.diff, self.__limits(constraints, pivot_constraints),
                                     start_velocity = self.last_state.velocities.ANG_VEL,
                                     end_velocity = 0,
                                     start_time_ms = self.start_time,
@@ -105,7 +109,8 @@ class AngularSegment(MotionSegment):
         distance = self.profile_states[-1].dis - new_start_distance + previous
 
 
-        self.profiles.append(MotionProfile(distance, self.__limits(constraints2d.angular),
+        self.profiles.append(MotionProfile(distance, self.__limits(constraints2d.angular,
+                                                                   constraints2d.pivot),
                                            new_start_velocity,
                                            0,
                                            new_start_time,
@@ -130,16 +135,22 @@ class AngularSegment(MotionSegment):
             self.built = False
             if auto_build: self.generate()
 
-    def __limits(self, constraints: Constraints) -> Constraints:
+    def __limits(self, constraints: Constraints,
+                 pivot_constraints: Constraints | None) -> Constraints:
         # see the class docstring for both
+        normal = constraints.MAX_VEL
+
         if self.pivot != "center":
-            constraints = Constraints(constraints.MAX_VEL / 2,
-                                      constraints.ACC / 2,
-                                      constraints.DEC / 2)
+            constraints = (pivot_constraints if pivot_constraints is not None else
+                           Constraints(constraints.MAX_VEL / 2,
+                                       constraints.ACC / 2,
+                                       constraints.DEC / 2))
 
         if self.max_rate_deg_s is not None:
-            constraints = Constraints(min(constraints.MAX_VEL,
-                                          math.radians(self.max_rate_deg_s)),
+            rate = math.radians(self.max_rate_deg_s)
+
+            constraints = Constraints(rate if rate > normal else
+                                      min(constraints.MAX_VEL, rate),
                                       constraints.ACC,
                                       constraints.DEC)
 
@@ -207,5 +218,6 @@ class AngularSegment(MotionSegment):
                               self.target,
                               self.reversed,
                               self.pivot,
-                              self.max_rate_deg_s)
+                              self.max_rate_deg_s,
+                              constraints2d.pivot if constraints2d is not None else self.pivot_constraints)
         

@@ -1,5 +1,5 @@
 """Step 5.3's robot shape: a named profile, planning numbers nested under
-"planning", DriveBase numbers alongside them and read by nothing here.
+"planning", DriveBase numbers alongside them.
 
 The browser always sends this shape now, but robot_from_description has to
 go on reading the two shapes that came before it -- "fll_team" and a bare
@@ -26,8 +26,8 @@ TEMPLATE_RUN = {
 }
 
 # what the picker's "Team robot" profile sends, once a run has picked it --
-# the same planning numbers robotConfig.py's FLL_ROBOT carries, plus a
-# DriveBase group that only matters once 5.5/5.6 exist
+# the same planning numbers robotConfig.py's FLL_ROBOT carries, plus the
+# DriveBase group its speeds and accelerations are planned from (step 6.7)
 TEAM_PROFILE = {
     "name": "Team robot",
     "planning": {
@@ -49,7 +49,7 @@ TEAM_PROFILE = {
 }
 
 
-def test_a_named_profile_plans_the_same_run_as_fll_team():
+def test_a_named_profile_ends_where_fll_team_does():
     """The team's own numbers, just nested under "planning" now.
 
     Step 5.7 wired the DriveBase numbers into module_text itself (core.
@@ -57,8 +57,9 @@ def test_a_named_profile_plans_the_same_run_as_fll_team():
     its own" warning goes away) -- so a profile's own file is no longer
     identical to "fll_team"'s the way it was before 5.5 existed. What this
     test is actually about -- the *planning* numbers under "planning" being
-    read the same way whichever shape they arrive in -- is the path and
-    timing, not the download, so that is what is compared now.
+    read the same way whichever shape they arrive in -- is where the robot
+    goes. The timing differs since step 6.7: a profile is planned at its own
+    DriveBase speeds.
     """
     run = dict(TEMPLATE_RUN)
     run["robot"] = TEAM_PROFILE
@@ -67,13 +68,13 @@ def test_a_named_profile_plans_the_same_run_as_fll_team():
     plain = build_run(TEMPLATE_RUN)
 
     assert result["ok"]
-    assert result["total_ms"] == plain["total_ms"]
-    assert result["poses"] == plain["poses"]
+    for key in ("x", "y", "head"):
+        assert abs(result["poses"][-1][key] - plain["poses"][-1][key]) < 0.05
 
 
-def test_driveBase_numbers_are_ignored_for_planning():
-    """5.4/5.6's job, not this one -- changing them must change the planned
-    path not at all, even though (since step 5.7) they do change the
+def test_wheel_axle_and_gyro_do_not_change_the_plan():
+    """Only the DriveBase's speeds and accelerations are planned with --
+    changing the rest must change the planned path not at all, even though (since step 5.7) they do change the
     download's own core.configure(...) line."""
     tuned = dict(TEAM_PROFILE)
     tuned["driveBase"] = dict(TEAM_PROFILE["driveBase"],

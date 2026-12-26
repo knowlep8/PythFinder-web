@@ -41,8 +41,10 @@ from pythfinder.Components.BetterClasses.mathEx import (find_longest_path,
                                                          normalize_degres)
 from pythfinder.Trajectory.diagnostics import Diagnostic
 from pythfinder.Trajectory.Segments.Primitives.angularSegment import check_pivot
-from pythfinder.headless import (STEP_TYPES, _arm_command, pose_from_description,
-                                 robot_from_description, speed_limit_of,
+from pythfinder.headless import (_arm_command, cap_at_top_speed,
+                                 pose_from_description, robot_from_description,
+                                 speed_limit_of, STEP_TYPES,
+                                 top_speed_cm_s, top_turn_rate_deg_s,
                                  turn_rate_of)
 
 
@@ -165,6 +167,10 @@ def compile_drive_program(run: dict) -> dict:
         if problem is not None:
             diagnostics.append(problem.as_dict())
 
+        # the preview reports this same warning, so it is not repeated here
+        limit_cm_s, _ = cap_at_top_speed(
+            limit_cm_s, top_speed_cm_s(run.get("robot")), "cm/s", index)
+
         leg_speed = normal_speed if limit_cm_s is None else limit_cm_s * 10
 
         # the same, for a turn step's own rate -- a °/s limit, not cm/s
@@ -172,6 +178,11 @@ def compile_drive_program(run: dict) -> dict:
 
         if problem is not None:
             diagnostics.append(problem.as_dict())
+
+        turn_rate_deg_s, _ = cap_at_top_speed(
+            turn_rate_deg_s,
+            top_turn_rate_deg_s(run.get("robot"), step.get("pivot")),
+            "°/s", index)
 
         try:
             if kind == "drive":
@@ -201,16 +212,21 @@ def compile_drive_program(run: dict) -> dict:
                 _process_turn_actions(moves, diagnostics, step, index)
 
                 if abs(by) > HEADING_EPSILON_DEG:
+                    if pivot != "center":
+                        if track_width_cm is None:
+                            track_width_cm = _pivot_track_width(
+                                run.get("robot"), diagnostics, index)
+
+                        moves.speed(_pivot_straight_speed_mm_s(
+                            turn_rate_deg_s, normal_turn_rate, normal_speed,
+                            track_width_cm))
+
                     moves.turn_to(target, by, pivot, turn_rate_deg_s)
 
                     # A pivot swings the middle of the axle around the held
                     # wheel, so unlike a spin it moves the robot -- and every
                     # later toPoint/toPose aims from where it ends up.
                     if pivot != "center":
-                        if track_width_cm is None:
-                            track_width_cm = _pivot_track_width(
-                                run.get("robot"), diagnostics, index)
-
                         x, y = _pivot_end(x, y, head, target, pivot,
                                           track_width_cm)
 
@@ -455,6 +471,24 @@ def _normal_straight_speed_mm_s(description) -> float:
                 pass
 
     return DEFAULT_STRAIGHT_SPEED_MM_S
+
+
+def _pivot_straight_speed_mm_s(rate_deg_s, normal_rate_deg_s: float,
+                               normal_speed_mm_s: float,
+                               track_width_cm: float) -> float:
+    """The straight_speed a pivot needs the DriveBase to be set to.
+
+    The hub drives a pivot as an arc(), which is held to straight_speed as
+    well as turn_rate: the middle of the axle really does travel, half a
+    track width from the held wheel. So a pivot faster than normal needs both
+    raised. Any other pivot wants the robot's own speed, not whatever the
+    drive before it happened to leave behind.
+    """
+    if rate_deg_s is None or rate_deg_s <= normal_rate_deg_s:
+        return normal_speed_mm_s
+
+    return max(normal_speed_mm_s,
+               math.radians(rate_deg_s) * track_width_cm * 10 / 2)
 
 
 def _pivot_track_width(description, diagnostics: list, index: int) -> float:

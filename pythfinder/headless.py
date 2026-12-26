@@ -58,7 +58,7 @@ import math
 
 from pythfinder.Components.BetterClasses.mathEx import Point, Pose
 from pythfinder.Trajectory.Kinematics.TankKinematics import TankKinematics
-from pythfinder.Trajectory.constraints import Constraints2D
+from pythfinder.Trajectory.constraints import Constraints, Constraints2D
 from pythfinder.Trajectory.diagnostics import Diagnostic
 from pythfinder.Trajectory.robotConfig import FLL_ROBOT, RobotConfig
 from pythfinder.Trajectory.trajectoryBuilder import TrajectoryBuilder
@@ -114,9 +114,9 @@ def robot_from_description(description) -> RobotConfig:
          "planning": {"track_width_cm": 16, "max_velocity_cm_s": 64.3, ...},
          "driveBase": {"wheel_diameter_mm": 56, ...}}
 
-    "driveBase" is read by nothing here: those numbers matter once the hub
-    file is generated from a DriveBase (5.5/5.6), not for planning a path
-    today. `description.get("planning", description)` is what makes the old,
+    "driveBase" is what the hub drives with, so a robot that has one is
+    planned at its speeds and accelerations (step 6.7, _drive_base_limits);
+    one without is planned at the library's own. `description.get("planning", description)` is what makes the old,
     flat shape and the new, nested one both work with the same code below --
     a run without a "planning" key is the pre-5.3 shape, and its own numbers
     sit where "planning"'s would otherwise be.
@@ -132,13 +132,67 @@ def robot_from_description(description) -> RobotConfig:
     track_width = float(numbers["track_width_cm"])
     offset = float(numbers.get("center_offset_cm", 0))
 
+    top_speed = float(numbers["max_velocity_cm_s"])
+    drive_base = description.get("driveBase")
+
     return RobotConfig(
         kinematics = TankKinematics(track_width, center_offset = Point(offset, 0)),
-        constraints = Constraints2D(track_width = track_width),
-        real_max_velocity = float(numbers["max_velocity_cm_s"]),
+        constraints = (_drive_base_limits(drive_base, track_width, top_speed)
+                       if isinstance(drive_base, dict) else
+                       Constraints2D(track_width = track_width)),
+        real_max_velocity = top_speed,
         max_power = float(numbers.get("max_power", 100)),
         width_cm = float(numbers.get("width_cm", 0)),
         length_cm = float(numbers.get("length_cm", 0)))
+
+
+def _drive_base_limits(drive_base: dict, track_width: float,
+                       top_speed: float) -> Constraints2D:
+    """The planner's limits, from the DriveBase numbers the hub is given.
+
+    A number the profile lacks keeps the library's default. No speed is
+    planned past what the wheels can really do.
+    """
+    limits = Constraints2D(track_width = track_width)
+
+    def number(key, default):
+        value = float(drive_base.get(key, default))
+
+        if not math.isfinite(value) or value <= 0:
+            raise ValueError("its {0} has to be above 0".format(
+                key.replace("_", " ")))
+
+        return value
+
+    # 20 cm/s and 150 °/s are DEFAULT_STRAIGHT_SPEED_MM_S and
+    # DEFAULT_TURN_RATE_DEG_S in driveProgram.py, which cannot be imported here
+    speed = number("straight_speed", 200) / 10
+    acceleration = number("straight_acceleration", limits.linear.ACC * 10) / 10
+    rate = math.radians(number("turn_rate", 150))
+    turn_acceleration = math.radians(
+        number("turn_acceleration", math.degrees(limits.angular.ACC)))
+
+    # the middle of the axle is this far from the held wheel of a pivot
+    radius = track_width / 2
+
+    if top_speed > 0:
+        speed = min(speed, top_speed)
+
+    # The hub drives a pivot as an arc(), held to both its straight and its
+    # turn settings, whichever is slower.
+    pivot_rate = min(rate, speed / radius)
+
+    if top_speed > 0:
+        rate = min(rate, top_speed / radius)
+        pivot_rate = min(pivot_rate, top_speed / track_width)
+
+    pivot_acceleration = min(turn_acceleration, acceleration / radius)
+
+    limits.linear = Constraints(speed, acceleration, acceleration)
+    limits.angular = Constraints(rate, turn_acceleration, turn_acceleration)
+    limits.pivot = Constraints(pivot_rate, pivot_acceleration, pivot_acceleration)
+
+    return limits
 
 
 def pose_from_description(description) -> Pose:
@@ -219,12 +273,25 @@ def build_run(run: dict, pose_every_ms: int = DEFAULT_POSE_EVERY_MS) -> dict:
     normal_speed_mm_s = _normal_straight_speed_mm_s(run.get("robot"))
     normal_turn_rate = _normal_turn_rate_deg_s(run.get("robot"))
 
+    # step 6.7: planned at a DriveBase's numbers, not the library's defaults
+    own_limits = robot.constraints.pivot is not None
+
     # Step 3.4's desktop-tool view, one entry per described step: its own
     # .method(...) line, then one further-indented marker line per action.
     # Built in this same loop rather than a second pass over `steps`, so it
     # can only ever place a marker exactly where _add_action just did -- the
     # `at` computed a line below is the one both of them use.
     chain_blocks = []
+
+    # The simulator's preset plans at the library's defaults, so the chain has
+    # to say this robot's own limits before anything moves. They ride on a 1ms
+    # wait because a marker on a real first step can come too late: 0cm into a
+    # turn is its end, and toPoint/toPose keep their opening turn as built.
+    if own_limits and steps:
+        chain_blocks.append([
+            ".wait(1)   # this robot's own speeds, for everything after",
+            "    " + _speed_limit_line(0, None, robot.constraints)])
+        used_speed_limits = True
 
     for index, step in enumerate(steps):
         kind = step.get("type")
@@ -235,7 +302,28 @@ def build_run(run: dict, pose_every_ms: int = DEFAULT_POSE_EVERY_MS) -> dict:
         if kind != "drive":
             into_line = 0.0
 
-        _add_step(builder, step, index, diagnostics)
+        # A turn's own speed is settled before the step is added, because the
+        # builder takes it as part of the turn rather than as a marker.
+        rate_deg_s, problem = turn_rate_of(step, index)
+
+        if problem is not None:
+            diagnostics.append(problem)
+
+        rate_deg_s, problem = cap_at_top_speed(
+            rate_deg_s, top_turn_rate_deg_s(run.get("robot"), step.get("pivot")),
+            "°/s", index)
+
+        if problem is not None:
+            diagnostics.append(problem)
+
+        planned_step = step
+
+        if rate_deg_s is not None:
+            planned_step = dict(step, turnRate_deg_s = _planned_speed(
+                rate_deg_s, normal_turn_rate,
+                math.degrees(robot.constraints.angular.MAX_VEL)))
+
+        _add_step(builder, planned_step, index, diagnostics)
 
         while len(segment_owner) < len(builder.segments):
             segment_owner.append(index)
@@ -244,7 +332,7 @@ def build_run(run: dict, pose_every_ms: int = DEFAULT_POSE_EVERY_MS) -> dict:
             into_wait = 0
             into_line = 0.0
 
-        block = [_chain_step_line(step)]
+        block = [_chain_step_line(planned_step)]
 
         for action in step.get("actions", []):
             _check_code(action, index, diagnostics)
@@ -276,26 +364,11 @@ def build_run(run: dict, pose_every_ms: int = DEFAULT_POSE_EVERY_MS) -> dict:
         if problem is not None:
             diagnostics.append(problem)
 
-        if limit_cm_s is not None and limit_cm_s * 10 >= normal_speed_mm_s:
-            diagnostics.append(Diagnostic.warning(
-                "this speed limit is no slower than the robot's normal "
-                "speed of {0} cm/s".format(_round_speed(normal_speed_mm_s / 10)),
-                step = index,
-                suggestion = "pick a speed below {0} cm/s, or remove the limit"
-                             .format(_round_speed(normal_speed_mm_s / 10))))
-
-        rate_deg_s, problem = turn_rate_of(step, index)
+        limit_cm_s, problem = cap_at_top_speed(
+            limit_cm_s, top_speed_cm_s(run.get("robot")), "cm/s", index)
 
         if problem is not None:
             diagnostics.append(problem)
-
-        if rate_deg_s is not None and rate_deg_s >= normal_turn_rate:
-            diagnostics.append(Diagnostic.warning(
-                "this turn speed is no slower than the robot's normal turn "
-                "speed of {0} °/s".format(_round_speed(normal_turn_rate)),
-                step = index,
-                suggestion = "pick a speed below {0} °/s, or remove the limit"
-                             .format(_round_speed(normal_turn_rate))))
 
         if kind in DRIVING_STEPS and limit_cm_s != planned_limit:
             start = _at_within_step({"cm": 0}, step, into_wait, into_line)
@@ -303,12 +376,13 @@ def build_run(run: dict, pose_every_ms: int = DEFAULT_POSE_EVERY_MS) -> dict:
             planned_vel = None
 
             if limit_cm_s is not None:
-                # no faster than the robot can plan for, whatever was typed
-                planned_vel = min(limit_cm_s, robot.constraints.linear.MAX_VEL)
+                planned_vel = _planned_speed(limit_cm_s, normal_speed_mm_s / 10,
+                                             robot.constraints.linear.MAX_VEL)
                 constraints.linear.set(vel = planned_vel)
 
             builder.addRelativeDisplacementConstraints(start["cm"], constraints)
-            block.append("    " + _speed_limit_line(start["cm"], planned_vel))
+            block.append("    " + _speed_limit_line(
+                start["cm"], planned_vel, constraints if own_limits else None))
 
             planned_limit = limit_cm_s
             used_speed_limits = True
@@ -789,9 +863,9 @@ def _builder_chain_text(start: dict, blocks: list, needs_constraints: bool = Fal
 
 
 def speed_limit_of(step: dict, index: int):
-    """This step's speed limit in cm/s, or None for the robot's own speed --
-    step 6.1. Returns (cm_s, problem): problem is a Diagnostic to record, or
-    None. Shared with driveProgram.py, so the preview and the hub file refuse
+    """This step's speed in cm/s, or None for the robot's own speed --
+    step 6.1. It may be slower or faster than the robot's own. Returns
+    (cm_s, problem): problem is a Diagnostic to record, or None. Shared with driveProgram.py, so the preview and the hub file refuse
     exactly the same limits.
 
     A limit covers the step's whole straight part, nothing finer. 4.5's
@@ -813,18 +887,18 @@ def speed_limit_of(step: dict, index: int):
 
     if step.get("type") not in DRIVING_STEPS:
         return None, Diagnostic.error(
-            "a speed limit only makes sense on a step that drives somewhere",
+            "a speed in cm/s only makes sense on a step that drives somewhere",
             step = index,
             suggestion = "move it to a Drive, Go to point, or Go to pose step")
 
     try:
         cm_s = float(raw)
     except (TypeError, ValueError):
-        return None, Diagnostic.error("a speed limit needs a speed", step = index)
+        return None, Diagnostic.error("this step needs a speed in cm/s", step = index)
 
     if not math.isfinite(cm_s) or cm_s <= 0:
         return None, Diagnostic.error(
-            "a speed limit has to be a positive speed",
+            "a step's speed has to be a positive speed",
             step = index,
             suggestion = "pick a speed above 0 cm/s")
 
@@ -865,13 +939,70 @@ def turn_rate_of(step: dict, index: int):
     return deg_s, None
 
 
+def top_speed_cm_s(description) -> float:
+    """The fastest this robot can really drive, in cm/s -- its measured top
+    speed. Infinite (so: no cap) for a robot too incomplete to say."""
+    try:
+        top = robot_from_description(description).REAL_MAX_VEL
+    except (KeyError, TypeError, ValueError):
+        return math.inf
+
+    return top if top > 0 else math.inf
+
+
+def top_turn_rate_deg_s(description, pivot = None) -> float:
+    """The fastest this robot can really turn, in degrees per second: its
+    wheels at top speed, half a track width from the centre of a spin, or a
+    whole one from the held wheel of a pivot."""
+    top = top_speed_cm_s(description)
+
+    if math.isinf(top):
+        return top
+
+    track_width = robot_from_description(description).kinematics.track_width
+    radius = track_width / 2 if pivot in (None, "center") else track_width
+
+    return round(math.degrees(top / radius), 1) if radius > 0 else math.inf
+
+
+def cap_at_top_speed(speed, top: float, unit: str, index: int):
+    """A step's own speed, held to what the robot can really do. Returns
+    (speed, problem), and is shared with driveProgram.py so the preview and
+    the hub file hold a speed to the same number."""
+    if speed is None or speed <= top:
+        return speed, None
+
+    return top, Diagnostic.warning(
+        "this speed is more than the robot can do, so it will go at its top "
+        "speed of {0} {1}".format(_round_speed(top), unit),
+        step = index,
+        suggestion = "pick a speed of {0} {1} or less"
+                     .format(_round_speed(top), unit))
+
+
+def _planned_speed(speed: float, hub_normal: float, planner_normal: float) -> float:
+    """What the preview plans a step's own speed at.
+
+    With DriveBase numbers the two normals are the same and this changes
+    nothing. A robot without them is planned at the library's 27.7 cm/s but
+    driven at 20. So
+    a speed between the two is faster on the robot, yet planning it as typed
+    would draw it *slower* than a step with no speed at all. A faster speed
+    therefore never plans below the planner's normal, nor a slower one above.
+    """
+    if speed > hub_normal:
+        return max(speed, planner_normal)
+
+    return min(speed, planner_normal)
+
+
 def _round_speed(cm_s: float):
     """20.0 reads as 20, 12.5 stays 12.5 -- for a diagnostic's wording."""
     rounded = round(cm_s, 1)
     return int(rounded) if rounded == int(rounded) else rounded
 
 
-def _speed_limit_line(cm: float, cm_s) -> str:
+def _speed_limit_line(cm: float, cm_s, own_limits: Constraints2D = None) -> str:
     """The .addRelativeDisplacementConstraints(...) call a limit becomes in
     the chain view -- slowing down at the start of a limited step, or (cm_s
     None) handing the robot's own speed back at the start of the next step
@@ -890,8 +1021,18 @@ def _speed_limit_line(cm: float, cm_s) -> str:
     drives at a different speed is what ends it -- exactly as the hub file's
     drive.settings() calls do (_Moves.speed in driveProgram.py).
     """
-    constraints = ("Constraints2D()" if cm_s is None else
-                   "Constraints2D(linear = Constraints(vel = {0}))".format(cm_s))
+    if own_limits is not None:
+        # a robot planned at its DriveBase's numbers: every one is spelled
+        # out, since the defaults are not its own
+        constraints = "Constraints2D({0})".format(", ".join(
+            "{0} = Constraints({1}, {2}, {2})".format(
+                name, round(limit.MAX_VEL, 5), round(limit.ACC, 5))
+            for name, limit in (("linear", own_limits.linear),
+                                ("angular", own_limits.angular),
+                                ("pivot", own_limits.pivot))))
+    else:
+        constraints = ("Constraints2D()" if cm_s is None else
+                       "Constraints2D(linear = Constraints(vel = {0}))".format(cm_s))
 
     return ".addRelativeDisplacementConstraints({0}, {1})".format(cm, constraints)
 

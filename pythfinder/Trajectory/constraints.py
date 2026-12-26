@@ -58,7 +58,8 @@ class Constraints2D():
     def __init__(self, 
                  linear: Constraints = None, 
                  angular: Constraints = None,
-                 track_width: float = default_track_width) -> None:
+                 track_width: float = default_track_width,
+                 pivot: Constraints = None) -> None:
         
         self.linear = Constraints() if linear is None else linear
         self.angular = (Constraints(default_max_robot_ang_vel,
@@ -66,15 +67,23 @@ class Constraints2D():
                                     default_max_robot_ang_dec) if angular is None else angular)
 
         self.TRACK_WIDTH = track_width
+
+        # angular limits for a turn on one wheel; None means half of angular
+        # (see AngularSegment)
+        self.pivot = pivot
     
     def copy(self):
         return Constraints2D(self.linear.copy(),
                              self.angular.copy(),
-                             self.TRACK_WIDTH)
+                             self.TRACK_WIDTH,
+                             None if self.pivot is None else self.pivot.copy())
     
     def is_like(self, other):
         return (self.linear.is_like(other.linear)
                             and
                 self.angular.is_like(other.angular)
+                            and
+                (self.pivot is other.pivot if None in (self.pivot, other.pivot)
+                            else self.pivot.is_like(other.pivot))
                             and
                 self.TRACK_WIDTH == other.TRACK_WIDTH)

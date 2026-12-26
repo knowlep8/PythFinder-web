@@ -156,8 +156,8 @@ class TrajectoryBuilder():
                   max_rate_deg_s: float | None = None):
         """Turn to face `deg`. `pivot` is what the robot turns around:
         "center" spins in place, "left" or "right" holds that wheel still and
-        swings the robot around it. `max_rate_deg_s` slows this one turn to
-        at most that many degrees per second (see AngularSegment)."""
+        swings the robot around it. `max_rate_deg_s` gives this one turn its
+        own top speed, slower or faster than normal (see AngularSegment)."""
         if max_rate_deg_s is not None and not max_rate_deg_s > 0:
             raise ValueError("a turn's speed has to be above 0 degrees per second")
 

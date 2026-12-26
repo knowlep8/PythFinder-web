@@ -199,7 +199,7 @@ function canCarryActions(type: StepType): boolean {
 }
 
 /**
- * Steps a speed limit makes sense on -- steps 4.5 and 6.1.
+ * Steps a speed of their own makes sense on -- steps 4.5 and 6.1.
  *
  * Narrower than canCarryActions: a limit only ever touches *linear* speed,
  * so it has nothing to do on a turn, which moves the robot with angular
@@ -565,8 +565,9 @@ export class RunEditor {
           unit: "cm/s",
           step: 5,
           title:
-            "drive this step's straight part at this speed -- empty for the " +
-            "robot's normal speed. Turning is not slowed.",
+            "drive this step's straight part at this speed, slower or faster than " +
+            "normal -- empty for the robot's normal speed. Turning is not " +
+            "affected, and a short step may not have room to reach a high speed.",
         }),
       );
     } else if (step.type === "turn") {
@@ -575,7 +576,10 @@ export class RunEditor {
           key: "turnRate_deg_s",
           unit: "°/s",
           step: 10,
-          title: "turn at this many degrees a second -- empty for the robot's normal turn speed",
+          title:
+            "turn at this many degrees a second, slower or faster than normal -- " +
+            "empty for the robot's normal turn speed. A short turn may not have " +
+            "room to reach a high speed.",
         }),
       );
     }
@@ -584,7 +588,7 @@ export class RunEditor {
   }
 
   /**
-   * This step's speed limit -- step 6.1: the whole step's straight part, or
+   * This step's own speed, slower or faster than normal -- step 6.1: the whole step's straight part, or
    * nothing. Empty means the robot's own speed, which is why this is not
    * this.number(): that reads an emptied box as 0.
    */
@@ -627,7 +631,7 @@ export class RunEditor {
     });
 
     const wrapper = document.createElement("label");
-    wrapper.append(document.createTextNode("↳ speed limit"), box, document.createTextNode(spec.unit));
+    wrapper.append(document.createTextNode("↳ speed"), box, document.createTextNode(spec.unit));
 
     const line = document.createElement("div");
     line.className = "action speedlimit";

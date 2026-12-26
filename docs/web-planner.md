@@ -2451,6 +2451,39 @@ partway through a turn.
     while the preview plans 6.4's halved 75 °/s — the preview's timing of
     an unlimited pivot is about twice as long as the robot's.
 
+- [x] **6.6 A step's speed can be faster than normal, not only slower.**
+  Same fields (`speedLimit_cm_s`, `turnRate_deg_s`), so saved runs are
+  unchanged; the editor's box is now just called "speed".
+
+  **Written 2026-12-26.**
+  - Both the preview and the hub file hold a speed to the robot's measured
+    top speed (`max_velocity_cm_s`; for a turn, the wheels at that speed),
+    with a warning. The old "no slower than normal" warnings are gone.
+  - The preview's normal straight is 27.7 cm/s, the hub's 20. A speed between
+    the two is previewed at 27.7, the same as normal, rather than slower
+    (`_planned_speed`). Only for a robot without DriveBase numbers since 6.7.
+  - Hub pivots: `arc()` is held to `straight_speed` too, so a faster pivot
+    raises both settings. Any other pivot sets the robot's own straight speed
+    first, so a drive's speed no longer leaks into the pivot after it.
+  - Acceleration is unchanged, so short steps may never reach a high speed.
+  - Not yet tried on the robot.
+
+- [x] **6.7 Plan the preview at the DriveBase's own numbers.**
+  `robot_from_description` takes `straight_speed`, `straight_acceleration`,
+  `turn_rate` and `turn_acceleration` from a profile's `driveBase`, so the
+  run length on screen follows what the hub is told to do.
+
+  **Written 2026-12-26.**
+  - Every run shows a new length, since the page always sends a profile.
+    `"fll_team"` and bare planning numbers, which only old files and tests
+    send, still plan at the library's defaults, so the goldens stand.
+  - Pivots get limits of their own (`Constraints2D.pivot`): the slower of the
+    turn settings and the straight ones over half the track, as `arc()` does.
+    This ends 6.5's mismatch, the halved rate, for a robot with a DriveBase.
+  - Speeds are held to the measured top speed; a zero is an error on the robot.
+  - The chain view opens with a 1ms wait that states these limits, because
+    the simulator's preset has the library's defaults.
+
 ---
 
 ## Run file format
@@ -2501,8 +2534,9 @@ the one bump both steps share. Step 6.1's whole-step speed limit is version 3.
   (and, for `toPose`, the turn after it) adds no displacement to count
   against.
 - `speedLimit_cm_s` (step 6.1), on `drive`, `toPoint` and `toPose` only, is
-  the speed for the step's whole straight part; absent means the robot's own.
-  The turns on `toPoint`/`toPose` are not slowed — it is linear speed only.
+  the speed for the step's whole straight part, slower or faster than the
+  robot's own (step 6.6); absent means the robot's own.
+  The turns on `toPoint`/`toPose` are not affected — it is linear speed only.
   It replaced 4.5's `speedLimits` list of from/to sections, which `build_run`
   now refuses with an error; the page converts one when a run is opened
   (`upgradeRun` in `store.ts`), keeping the slowest of a step's limits.
@@ -2532,9 +2566,8 @@ the one bump both steps share. Step 6.1's whole-step speed limit is version 3.
   ```
 
   `robot_from_description` reads `planning` (or the object itself, for the
-  older shape) and ignores `driveBase` entirely — those numbers matter once
-  the hub file is generated from a DriveBase (5.5/5.6), not for planning a
-  path today. A run always carries a full copy, not a reference to a stored
+  older shape), and plans at `driveBase`'s speeds and accelerations when there
+  is one (step 6.7). A run always carries a full copy, not a reference to a stored
   profile, so it means the same thing on a laptop that has never seen that
   profile — see step 5.3.
 - `start.name` (step 5.3) is which named start position this came from, kept

@@ -46,10 +46,14 @@ def test_a_slower_turn_takes_longer_and_ends_in_the_same_place():
     assert slow.states[-1].pose.tuple() == pytest.approx(normal.states[-1].pose.tuple())
 
 
-def test_a_limit_above_the_robots_own_rate_changes_nothing():
-    normal, fast = built(), built(rate = 1000)
+@pytest.mark.parametrize("pivot", ["center", "left"])
+def test_a_rate_above_the_robots_own_turns_faster_to_the_same_place(pivot):
+    normal, fast = built(pivot = pivot), built(pivot = pivot, rate = 200)
 
-    assert len(fast.states) == len(normal.states)
+    assert len(fast.states) < len(normal.states)
+    assert peak_rate_deg_s(fast) <= 200 + 1e-6
+    assert fast.states[-1].pose.tuple() == pytest.approx(
+        normal.states[-1].pose.tuple(), abs = 0.1)
 
 
 def test_a_pivots_limit_is_still_capped_at_its_halved_rate():
@@ -88,12 +92,25 @@ def test_a_bad_turn_speed_is_an_error_on_its_step(step, message):
                    for p in result["diagnostics"])
 
 
-def test_a_turn_speed_no_slower_than_normal_is_a_warning():
-    result = build_run(run_with([{"type": "turn", "deg": 90, "turnRate_deg_s": 200}]))
+def test_a_faster_turn_is_planned_faster_without_a_warning():
+    normal = build_run(run_with([{"type": "turn", "deg": 180}]))
+    fast = build_run(run_with([{"type": "turn", "deg": 180, "turnRate_deg_s": 250}]))
 
-    assert result["ok"]
-    assert any(p["level"] == "warning" and "no slower" in p["message"]
-               for p in result["diagnostics"])
+    assert fast["ok"], fast["diagnostics"]
+    assert fast["total_ms"] < normal["total_ms"]
+    assert len(fast["diagnostics"]) == len(normal["diagnostics"])
+
+
+@pytest.mark.parametrize("pivot, top", [("center", 460.5), ("left", 230.3)])
+def test_a_turn_above_the_robots_top_speed_is_held_to_it(pivot, top):
+    """64.3 cm/s at the wheel, 8cm from the centre of a spin or 16cm from
+    the held wheel of a pivot."""
+    run = run_with([{"type": "turn", "deg": 180, "pivot": pivot,
+                     "turnRate_deg_s": 2000}])
+
+    assert any("top speed of {0}".format(top) in p["message"]
+               for p in build_run(run)["diagnostics"])
+    assert {"op": "settings", "turn_rate": top} in compile_drive_program(run)["moves"]
 
 
 # --- the hub file -----------------------------------------------------------
@@ -174,3 +191,25 @@ def test_the_file_writes_the_turn_rate():
             '    core.turn_to(90, 90, pivot="left")\n'
             "    drive.settings(turn_rate=150)") in body
     compile(result["module_text"], "run_x.py", "exec")
+
+
+def test_a_faster_pivot_raises_the_straight_speed_too():
+    """The hub's arc() is held to straight_speed as well as turn_rate."""
+    moves = compile_drive_program(run_with([
+        {"type": "turn", "deg": 90, "pivot": "left", "turnRate_deg_s": 200}]))["moves"]
+
+    assert moves == [
+        {"op": "settings", "straight_speed": round(math.radians(200) * 80, 3)},
+        {"op": "settings", "turn_rate": 200.0},
+        {"op": "turn_to", "deg": 90, "by": 90, "pivot": "left"},
+        {"op": "settings", "straight_speed": 200.0},
+        {"op": "settings", "turn_rate": DEFAULT_TURN_RATE_DEG_S}]
+
+
+def test_a_drives_own_speed_does_not_leak_into_the_pivot_after_it():
+    moves = compile_drive_program(run_with([
+        {"type": "drive", "cm": 40, "speedLimit_cm_s": 50},
+        {"type": "turn", "deg": 90, "pivot": "left"}]))["moves"]
+
+    assert [m["op"] for m in moves] == ["settings", "straight", "settings", "turn_to"]
+    assert moves[2] == {"op": "settings", "straight_speed": 200.0}

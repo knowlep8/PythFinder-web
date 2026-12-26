@@ -54,8 +54,8 @@ import type { BuildResult, PathPose, RobotProfile, Run, RunStep, StartPosition }
 /**
  * The Robot picker's form -- step 5.3. Track width, top speed, centre
  * offset, width and length are what `RobotNumbers` already carried and
- * `robot_from_description` already reads; the DriveBase group is new, in
- * Pybricks' own units, and unused by planning today (see profiles.ts).
+ * `robot_from_description` already reads; the DriveBase group is in Pybricks'
+ * own units, and its speeds and accelerations set the preview's timing too.
  */
 const ROBOT_FIELDS: PickerField<RobotProfile>[] = [
   {
